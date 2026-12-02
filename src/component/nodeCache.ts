@@ -5,16 +5,33 @@ import type {
   WithOptionalSystemFields,
   WithoutSystemFields,
 } from "convex/server";
+import { getDocumentSize } from "convex/values";
 import type { DatabaseWriter } from "./_generated/server.js";
 import type { DataModel, Doc, Id } from "./_generated/dataModel.js";
 
 type TableName = TableNamesInDataModel<DataModel>;
 
+// https://docs.convex.dev/production/state/limits#documents
+const MAX_DOCUMENT_SIZE = 1 << 20;
+
+type CachedNode =
+  | { node: null }
+  | {
+      node: Doc<"btreeNode">;
+      // Encoded size of the node currently stored in the database. We keep
+      // track of this because `flushPendingWrites` will read back the stored
+      // node when replacing it.
+      storedSize: number;
+      // Encoded size of `node` when it has a pending write.
+      pendingSize?: number;
+    };
+
 /**
  * Wraps `db` to keep B-tree nodes in memory once read, for a batch of writes
  * where consecutive operations on a tree keep re-reading its root and internal
- * nodes. Node writes go to the database and update the cached copy. Other
- * tables pass straight through.
+ * nodes. Node patches are kept in memory as pending writes until
+ * `flushPendingWrites`, which writes each changed node once; node inserts and
+ * deletes go to the database right away. Other tables pass straight through.
  *
  * Cached documents are replaced rather than mutated, so callers holding an
  * earlier copy of a node keep seeing that snapshot, as with `db.get`.
@@ -25,7 +42,10 @@ type TableName = TableNamesInDataModel<DataModel>;
 export class NodeCachingDatabaseWriter implements DatabaseWriter {
   readonly system: DatabaseWriter["system"];
   readonly vars: DatabaseWriter["vars"];
-  private readonly nodes = new Map<Id<"btreeNode">, Doc<"btreeNode"> | null>();
+  private readonly nodes = new Map<Id<"btreeNode">, CachedNode>();
+  private pendingDocuments = 0;
+  private pendingWriteBytes = 0;
+  private pendingReadBytes = 0;
 
   constructor(private readonly db: DatabaseWriter) {
     this.system = db.system;
@@ -57,7 +77,7 @@ export class NodeCachingDatabaseWriter implements DatabaseWriter {
       throw missingTable();
     }
     if (table === "btreeNode") {
-      return await this.getNode(id as Id<"btreeNode">);
+      return (await this.getEntry(id as Id<"btreeNode">)).node;
     }
     return await this.db.get(table as TableName, id);
   }
@@ -83,23 +103,18 @@ export class NodeCachingDatabaseWriter implements DatabaseWriter {
     if (value === undefined) {
       throw missingTable();
     }
+    if (table === "btreeNode") {
+      await this.patchNode(
+        id as Id<"btreeNode">,
+        value as Partial<WithoutSystemFields<Doc<"btreeNode">>>,
+      );
+      return;
+    }
     await this.db.patch(
       table as TableName,
       id as Id<TableName>,
       value as Partial<Doc<TableName>>,
     );
-    if (table === "btreeNode") {
-      const cached = this.nodes.get(id as Id<"btreeNode">);
-      if (cached) {
-        this.nodes.set(
-          id as Id<"btreeNode">,
-          patched(
-            cached,
-            value as Partial<WithoutSystemFields<Doc<"btreeNode">>>,
-          ),
-        );
-      }
-    }
   }
 
   replace<T extends TableName>(
@@ -139,18 +154,80 @@ export class NodeCachingDatabaseWriter implements DatabaseWriter {
     }
     await this.db.delete(table as TableName, id);
     if (table === "btreeNode") {
-      this.nodes.set(id as Id<"btreeNode">, null);
+      const entry = this.nodes.get(id as Id<"btreeNode">);
+      if (entry?.node && entry.pendingSize !== undefined) {
+        this.pendingDocuments--;
+        this.pendingWriteBytes -= entry.pendingSize;
+        this.pendingReadBytes -= entry.storedSize;
+      }
+      this.nodes.set(id as Id<"btreeNode">, { node: null });
     }
   }
 
-  private async getNode(id: Id<"btreeNode">): Promise<Doc<"btreeNode"> | null> {
+  async flushPendingWrites(): Promise<void> {
+    for (const [id, entry] of this.nodes) {
+      if (!entry.node || entry.pendingSize === undefined) {
+        continue;
+      }
+      const { _id, _creationTime, ...fields } = entry.node;
+      await this.db.replace("btreeNode", _id, fields);
+      this.nodes.set(id, { node: entry.node, storedSize: entry.pendingSize });
+    }
+    this.pendingDocuments = 0;
+    this.pendingWriteBytes = 0;
+    this.pendingReadBytes = 0;
+  }
+
+  pendingWriteUsage(): {
+    documents: number;
+    bytesWritten: number;
+    bytesRead: number;
+  } {
+    return {
+      documents: this.pendingDocuments,
+      bytesWritten: this.pendingWriteBytes,
+      bytesRead: this.pendingReadBytes,
+    };
+  }
+
+  private async getEntry(id: Id<"btreeNode">): Promise<CachedNode> {
     const cached = this.nodes.get(id);
-    if (cached !== undefined) {
+    if (cached) {
       return cached;
     }
     const doc = await this.db.get("btreeNode", id);
-    this.nodes.set(id, doc);
-    return doc;
+    const entry: CachedNode = doc
+      ? { node: doc, storedSize: getDocumentSize(doc) }
+      : { node: null };
+    this.nodes.set(id, entry);
+    return entry;
+  }
+
+  private async patchNode(
+    id: Id<"btreeNode">,
+    fields: Partial<WithoutSystemFields<Doc<"btreeNode">>>,
+  ): Promise<void> {
+    const entry = await this.getEntry(id);
+    if (!entry.node) {
+      // Let the database report the missing node.
+      await this.db.patch("btreeNode", id, fields);
+      return;
+    }
+    const node = patched(entry.node, fields);
+    const pendingSize = getDocumentSize(node);
+    // The database would only reject an oversized node at flush, after the
+    // operation that grew it, so reject it here instead.
+    if (pendingSize > MAX_DOCUMENT_SIZE) {
+      throw new Error(
+        `[aggregate] B-tree node ${id} would be ${pendingSize} bytes, over the ${MAX_DOCUMENT_SIZE}-byte document limit`,
+      );
+    }
+    if (entry.pendingSize === undefined) {
+      this.pendingDocuments++;
+      this.pendingReadBytes += entry.storedSize;
+    }
+    this.pendingWriteBytes += pendingSize - (entry.pendingSize ?? 0);
+    this.nodes.set(id, { node, storedSize: entry.storedSize, pendingSize });
   }
 }
 

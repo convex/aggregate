@@ -203,10 +203,26 @@ export const FINISH_RESERVE: Record<BatchLimit, number> = {
   documentsWritten: RESERVE_HEADROOM,
 };
 
-// Whether this transaction still has room to finish the cycle.
-export function hasHeadroomToFinish(metrics: TransactionMetrics): boolean {
+// Whether this transaction still has room to finish the cycle, including
+// pending writes that need to be flushed at the end.
+export function hasHeadroomToFinish(
+  metrics: TransactionMetrics,
+  pendingWriteUsage: {
+    documents: number;
+    bytesWritten: number;
+    bytesRead: number;
+  },
+): boolean {
+  const pending: Record<BatchLimit, number> = {
+    bytesRead: pendingWriteUsage.bytesRead,
+    bytesWritten: pendingWriteUsage.bytesWritten,
+    databaseQueries: 0,
+    documentsRead: pendingWriteUsage.documents,
+    documentsWritten: pendingWriteUsage.documents,
+  };
   return BATCH_LIMITS.every(
-    (limit) => metrics[limit].remaining > FINISH_RESERVE[limit],
+    (limit) =>
+      metrics[limit].remaining - pending[limit] > FINISH_RESERVE[limit],
   );
 }
 
@@ -230,6 +246,11 @@ export const processBatchInner = internalMutation({
   returns: v.int64(),
   handler: async (ctx, { entries }) => {
     const db = new NodeCachingDatabaseWriter(ctx.db);
+    const hasHeadroom = async () =>
+      hasHeadroomToFinish(
+        await ctx.meta.getTransactionMetrics(),
+        db.pendingWriteUsage(),
+      );
     let cursor: bigint | null = null;
     for (const [entryIndex, entry] of entries.entries()) {
       let applied = 0;
@@ -245,7 +266,7 @@ export const processBatchInner = internalMutation({
           });
         }
         applied++;
-        if (!hasHeadroomToFinish(await ctx.meta.getTransactionMetrics())) {
+        if (!(await hasHeadroom())) {
           break;
         }
       }
@@ -257,13 +278,14 @@ export const processBatchInner = internalMutation({
         break;
       }
       await ctx.db.delete("pendingOperations", entry.id);
-      if (!hasHeadroomToFinish(await ctx.meta.getTransactionMetrics())) {
+      if (!(await hasHeadroom())) {
         break;
       }
     }
     if (cursor === null) {
       throw new Error("[aggregate] a cycle made no progress on its batch");
     }
+    await db.flushPendingWrites();
     return cursor;
   },
 });
