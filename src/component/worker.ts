@@ -43,6 +43,12 @@ export function parseDuration(value: string | undefined): number | undefined {
     : undefined;
 }
 
+export function parseBatchMaxOperations(value: string | undefined): number {
+  return value !== undefined && /^[1-9][0-9]*$/.test(value)
+    ? Number(value)
+    : BATCH_MAX_OPERATIONS;
+}
+
 export async function enqueueOperations(
   ctx: MutationCtx,
   operations: Operation[],
@@ -136,6 +142,9 @@ export const getBatch = internalQuery({
   returns: vQueryReturns,
   handler: async (ctx, { cursor }) => {
     const maxBytes = batchMaxBytes(await ctx.meta.getTransactionMetrics());
+    const maxOperations = parseBatchMaxOperations(
+      env.WORKER_BATCH_MAX_OPERATIONS,
+    );
     const rows = ctx.db
       .query("pendingOperations")
       .withIndex("by_commitTs", (q) =>
@@ -155,7 +164,7 @@ export const getBatch = internalQuery({
       if (
         entries.length > 0 &&
         (bytes + rowBytes > maxBytes ||
-          operations + row.operations.length > BATCH_MAX_OPERATIONS)
+          operations + row.operations.length > maxOperations)
       ) {
         break;
       }
