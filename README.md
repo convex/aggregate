@@ -291,10 +291,12 @@ docstrings on [the Aggregate class](src/client/index.ts).
 To run the examples:
 
 1. Clone this repo.
-2. `npm i && cd aggregate/example && npm i`
+2. `npm i` in the repo's root
 3. `npm run dev` and create a new project
 4. The dashboard should open and you can run functions like
    `leaderboard:addScore` and `leaderboard:userAverageScore`.
+5. `npm run dev:frontend` in another terminal, then open
+   `http://localhost:5173/`
 
 Or play with them online at: https://aggregate-component-example.netlify.app/
 
