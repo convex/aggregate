@@ -291,7 +291,7 @@ docstrings on [the Aggregate class](src/client/index.ts).
 To run the examples:
 
 1. Clone this repo.
-2. `npm i` in the repo's root (the example has no package.json of its own)
+2. `npm i` in the repo's root
 3. `npm run dev` and create a new project
 4. The dashboard should open and you can run functions like
    `leaderboard:addScore` and `leaderboard:userAverageScore`.
