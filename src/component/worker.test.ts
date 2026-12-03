@@ -32,6 +32,7 @@ import {
 } from "./btree.js";
 import {
   BATCH_MAX_OPERATIONS,
+  BATCH_TIME_BUDGET_MS,
   parseDuration,
   MAX_BYTES_PER_ENTRY,
   enqueueOperations,
@@ -576,6 +577,91 @@ describe("draining", () => {
       const { count } = await aggregateBetweenHandler(ctx, {});
       expect(count).toEqual(32);
       await validateTree(ctx, {});
+    });
+  });
+
+  describe("time budget", () => {
+    // Each read of the clock returns `step` ms more than the last.
+    function stubClock(step: number) {
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => (now += step));
+    }
+
+    afterEach(() => {
+      vi.mocked(performance.now).mockRestore();
+    });
+
+    test("a cycle out of time stops mid-entry, parks the cursor on it, and resumes there", async () => {
+      const t = initConvexTest();
+      await t.run(async (ctx) => {
+        await getOrCreateTree(ctx.db, {}, 4, false);
+      });
+      const partial = await enqueueRows(t, inserts(0, 30));
+      const later = await enqueueRows(t, inserts(100, 2));
+      stubClock(100);
+
+      const batch = await t.query(internal.worker.getBatch, {
+        name: OPS_WORKER_NAME,
+      });
+      expect(batch.kind).toEqual("work");
+      if (batch.kind !== "work") return;
+      expect(batch.batch.entries).toHaveLength(2);
+      const ret = await t.mutation(internal.worker.processBatch, {
+        ...batch.batch,
+      });
+      expect(ret?.cursor).toEqual(partial);
+      const budgetOps = Math.ceil(BATCH_TIME_BUDGET_MS / 100);
+      await t.run(async (ctx) => {
+        const rows = await ctx.db.query("pendingOperations").collect();
+        expect(rows.map((r) => r.commitTs)).toEqual([partial, later]);
+        expect(rows[0].operations).toEqual(inserts(budgetOps, 30 - budgetOps));
+      });
+
+      const { cursor } = await drainManually(t);
+      expect(cursor).toEqual(later);
+      await t.run(async (ctx) => {
+        expect(await ctx.db.query("pendingOperations").first()).toBeNull();
+        const { count } = await aggregateBetweenHandler(ctx, {});
+        expect(count).toEqual(32);
+        await validateTree(ctx, {});
+      });
+    });
+
+    test("a cycle already past its budget still applies one operation", async () => {
+      const t = initConvexTest();
+      await t.run(async (ctx) => {
+        await getOrCreateTree(ctx.db, {}, 4, false);
+      });
+      const first = await enqueueRows(t, inserts(0, 3));
+      const later = await enqueueRows(t, inserts(100, 1));
+      stubClock(BATCH_TIME_BUDGET_MS);
+
+      const batch = await t.query(internal.worker.getBatch, {
+        name: OPS_WORKER_NAME,
+      });
+      expect(batch.kind).toEqual("work");
+      if (batch.kind !== "work") return;
+      const ret = await t.mutation(internal.worker.processBatch, {
+        ...batch.batch,
+      });
+      expect(ret?.cursor).toEqual(first);
+      await t.run(async (ctx) => {
+        const rows = await ctx.db.query("pendingOperations").collect();
+        expect(rows.map((r) => r.commitTs)).toEqual([first, later]);
+        expect(rows[0].operations).toEqual(inserts(1, 2));
+      });
+
+      // One operation per cycle: two more for the first entry, one for the
+      // later entry.
+      const { cycles, cursor } = await drainManually(t);
+      expect(cycles).toEqual(3);
+      expect(cursor).toEqual(later);
+      await t.run(async (ctx) => {
+        expect(await ctx.db.query("pendingOperations").first()).toBeNull();
+        const { count } = await aggregateBetweenHandler(ctx, {});
+        expect(count).toEqual(4);
+        await validateTree(ctx, {});
+      });
     });
   });
 

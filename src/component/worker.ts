@@ -209,6 +209,13 @@ export function hasHeadroomToFinish(metrics: TransactionMetrics): boolean {
   );
 }
 
+// Elapsed time after which a cycle stops applying operations. The 1 s
+// execution limit covers the whole batch worker transaction, including the
+// work before processBatchInner starts, and a cycle that runs past it rolls
+// back and is retried unchanged. performance.now() also counts time in
+// database calls, which the limit doesn't, so this errs on the early side.
+export const BATCH_TIME_BUDGET_MS = 750;
+
 const OPERATION_FAILED = "OPERATION_FAILED";
 
 type OperationFailure = {
@@ -228,6 +235,10 @@ export const processBatchInner = internalMutation({
   args: { entries: v.array(vBatchEntry) },
   returns: v.int64(),
   handler: async (ctx, { entries }) => {
+    const startedAt = performance.now();
+    const canContinue = async () =>
+      performance.now() - startedAt < BATCH_TIME_BUDGET_MS &&
+      hasHeadroomToFinish(await ctx.meta.getTransactionMetrics());
     let cursor: bigint | null = null;
     for (const [entryIndex, entry] of entries.entries()) {
       let applied = 0;
@@ -243,7 +254,7 @@ export const processBatchInner = internalMutation({
           });
         }
         applied++;
-        if (!hasHeadroomToFinish(await ctx.meta.getTransactionMetrics())) {
+        if (!(await canContinue())) {
           break;
         }
       }
@@ -255,7 +266,7 @@ export const processBatchInner = internalMutation({
         break;
       }
       await ctx.db.delete("pendingOperations", entry.id);
-      if (!hasHeadroomToFinish(await ctx.meta.getTransactionMetrics())) {
+      if (!(await canContinue())) {
         break;
       }
     }
