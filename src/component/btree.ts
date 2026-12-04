@@ -888,12 +888,14 @@ function nodeCounts(node: Doc<"btreeNode">): Aggregate[] {
 }
 
 async function subtreeCounts(db: DatabaseReader, node: Doc<"btreeNode">) {
-  return await Promise.all(
-    node.subtrees.map(async (subtree) => {
-      const s = (await db.get("btreeNode", subtree))!;
-      return nodeAggregate(db, s);
-    }),
-  );
+  // One at a time: reads in flight when a limit trips all count, so parallel
+  // reads could overshoot the worker's reserve by many nodes.
+  const counts: Aggregate[] = [];
+  for (const subtree of node.subtrees) {
+    const s = (await db.get("btreeNode", subtree))!;
+    counts.push(await nodeAggregate(db, s));
+  }
+  return counts;
 }
 
 async function nodeAggregate(

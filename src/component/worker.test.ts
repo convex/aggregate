@@ -902,6 +902,47 @@ describe("transaction limits", () => {
     });
   });
 
+  test("operations that each read more than the reserve still drain", async () => {
+    // With 100 KB values in a tree of 4-item nodes, an insert reads several
+    // MiB, more when it splits an internal node, so the last operation a
+    // cycle starts can overflow the limit or eat the room to finish.
+    const t = initConvexTest({ transactionLimits: true });
+    await t.run(async (ctx) => {
+      await getOrCreateTree(ctx.db, {}, 4, true);
+    });
+    const value = "x".repeat(100_000);
+    for (let key = 0; key < 40; key++) {
+      await enqueueRows(t, [{ type: "insert", key, value }]);
+    }
+    await drainManually(t);
+    await t.run(async (ctx) => {
+      expect(await ctx.db.query("pendingOperations").first()).toBeNull();
+      expect(await ctx.db.query("deadLetterOperations").first()).toBeNull();
+      expect((await aggregateBetweenHandler(ctx, {})).count).toEqual(40);
+    });
+  });
+
+  test("an operation too big for a cycle of its own is dead-lettered", async () => {
+    // A 2.2 MiB budget leaves a cycle half of it. The first 400 KB insert
+    // fits; the second reads the first's node and rereads it to write it back.
+    const t = initConvexTest({
+      transactionLimits: { bytesRead: 2.2 * 1024 * 1024 },
+    });
+    await t.run(async (ctx) => {
+      await getOrCreateTree(ctx.db, {}, 4, false);
+    });
+    const value = "x".repeat(400_000);
+    await enqueueRows(t, [{ type: "insert", key: 1, value }]);
+    const tooBig = await enqueueRows(t, [{ type: "insert", key: 2, value }]);
+    await drainManually(t);
+    await t.run(async (ctx) => {
+      expect(await ctx.db.query("pendingOperations").first()).toBeNull();
+      const dead = await ctx.db.query("deadLetterOperations").collect();
+      expect(dead.map((d) => d.commitTs)).toEqual([tooBig]);
+      expect((await aggregateBetweenHandler(ctx, {})).count).toEqual(1);
+    });
+  });
+
   describe("operation headroom", () => {
     const TRANSACTION_LIMITS = {
       bytesRead: 16 * 1024 * 1024,

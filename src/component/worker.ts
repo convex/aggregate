@@ -124,6 +124,7 @@ const vBatchEntry = v.object({
   id: v.id("pendingOperations"),
   commitTs: v.int64(),
   operations: v.array(vOperation),
+  stopBefore: v.optional(v.number()),
 });
 type BatchEntry = Infer<typeof vBatchEntry>;
 
@@ -164,6 +165,7 @@ export const getBatch = internalQuery({
         id: row._id,
         commitTs: row.commitTs,
         operations: row.operations,
+        stopBefore: row.stopBefore,
       });
       bytes += rowBytes;
       operations += row.operations.length;
@@ -227,8 +229,10 @@ export function hasHeadroomToFinish(
 }
 
 const OPERATION_FAILED = "OPERATION_FAILED";
+const OUT_OF_ROOM = "OUT_OF_ROOM";
 
 type OperationFailure = {
+  code: typeof OPERATION_FAILED | typeof OUT_OF_ROOM;
   entryIndex: number;
   operationIndex: number;
   error: string;
@@ -238,7 +242,9 @@ function operationFailure(e: unknown): OperationFailure | null {
   if (!(e instanceof ConvexError)) {
     return null;
   }
-  return e.data?.code === OPERATION_FAILED ? e.data : null;
+  return e.data?.code === OPERATION_FAILED || e.data?.code === OUT_OF_ROOM
+    ? e.data
+    : null;
 }
 
 export const processBatchInner = internalMutation({
@@ -252,40 +258,52 @@ export const processBatchInner = internalMutation({
         db.pendingWriteUsage(),
       );
     let cursor: bigint | null = null;
-    for (const [entryIndex, entry] of entries.entries()) {
-      let applied = 0;
-      for (const operation of entry.operations) {
-        try {
+    // A failure anywhere in the cycle is pinned on the latest operation: it
+    // either threw or used up the room to finish.
+    let latest = { entryIndex: 0, operationIndex: 0 };
+    try {
+      for (const [entryIndex, entry] of entries.entries()) {
+        let applied = 0;
+        for (const operation of entry.operations) {
+          if (applied === entry.stopBefore && (entryIndex > 0 || applied > 0)) {
+            break;
+          }
+          latest = { entryIndex, operationIndex: applied };
           await applyOperation({ db }, operation);
-        } catch (e) {
-          throw new ConvexError({
-            code: OPERATION_FAILED,
-            entryIndex,
-            operationIndex: applied,
-            error: String(e),
-          });
+          applied++;
+          if (!(await hasHeadroom())) {
+            break;
+          }
         }
-        applied++;
+        cursor = entry.commitTs;
+        if (applied < entry.operations.length) {
+          await ctx.db.patch("pendingOperations", entry.id, {
+            operations: entry.operations.slice(applied),
+            stopBefore: undefined,
+          });
+          break;
+        }
+        await ctx.db.delete("pendingOperations", entry.id);
         if (!(await hasHeadroom())) {
           break;
         }
       }
-      cursor = entry.commitTs;
-      if (applied < entry.operations.length) {
-        await ctx.db.patch("pendingOperations", entry.id, {
-          operations: entry.operations.slice(applied),
-        });
-        break;
-      }
-      await ctx.db.delete("pendingOperations", entry.id);
-      if (!(await hasHeadroom())) {
-        break;
-      }
+      await db.flushPendingWrites();
+    } catch (e) {
+      // Out of room after other operations ran, the latest one might fit in a
+      // cycle of its own; as the first, it never will.
+      const metrics = await ctx.meta.getTransactionMetrics();
+      const overLimit = Object.values(metrics).some((m) => m.remaining < 0);
+      const first = latest.entryIndex === 0 && latest.operationIndex === 0;
+      throw new ConvexError({
+        code: overLimit && !first ? OUT_OF_ROOM : OPERATION_FAILED,
+        ...latest,
+        error: String(e),
+      });
     }
     if (cursor === null) {
       throw new Error("[aggregate] a cycle made no progress on its batch");
     }
-    await db.flushPendingWrites();
     return cursor;
   },
 });
@@ -300,11 +318,26 @@ export const processBatch = internalMutation({
     if (entries.length === 0) {
       throw new Error("[aggregate] a cycle got an empty batch");
     }
+    const metrics = await ctx.meta.getTransactionMetrics();
     try {
-      // Apply operations in a subtransaction so that we can rollback the changes if an operation fails.
-      const cursor = await ctx.runMutation(internal.worker.processBatchInner, {
-        entries,
-      });
+      // Apply operations in a subtransaction so that we can rollback the
+      // changes if an operation fails. Its tighter limits keep the reserve (or
+      // half of a smaller budget) free for recording a failure here.
+      const cursor = await ctx.runMutation(
+        internal.worker.processBatchInner,
+        { entries },
+        {
+          transactionLimits: Object.fromEntries(
+            BATCH_LIMITS.map((limit) => [
+              limit,
+              Math.max(
+                metrics[limit].remaining - FINISH_RESERVE[limit],
+                metrics[limit].remaining / 2,
+              ),
+            ]),
+          ),
+        },
+      );
       return { cursor };
     } catch (e) {
       const failure = operationFailure(e);
@@ -312,6 +345,12 @@ export const processBatch = internalMutation({
         throw e;
       }
       const entry = entries[failure.entryIndex];
+      if (failure.code === OUT_OF_ROOM) {
+        await ctx.db.patch("pendingOperations", entry.id, {
+          stopBefore: failure.operationIndex,
+        });
+        return;
+      }
       const operation = entry.operations[failure.operationIndex];
       console.error(
         `[aggregate] dead-lettering a ${operation.type} operation from commitTs ${entry.commitTs}: ${failure.error}`,
