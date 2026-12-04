@@ -24,6 +24,7 @@ import {
   replaceOrInsertHandler,
 } from "./btree.js";
 import type { Doc } from "./_generated/dataModel.js";
+import { NodeCachingDatabaseWriter } from "./nodeCache.js";
 
 export function batchMaxBytes(metrics: TransactionMetrics): number {
   const { used, remaining } = metrics.bytesRead;
@@ -228,12 +229,13 @@ export const processBatchInner = internalMutation({
   args: { entries: v.array(vBatchEntry) },
   returns: v.int64(),
   handler: async (ctx, { entries }) => {
+    const db = new NodeCachingDatabaseWriter(ctx.db);
     let cursor: bigint | null = null;
     for (const [entryIndex, entry] of entries.entries()) {
       let applied = 0;
       for (const operation of entry.operations) {
         try {
-          await applyOperation(ctx, operation);
+          await applyOperation({ db }, operation);
         } catch (e) {
           throw new ConvexError({
             code: OPERATION_FAILED,
