@@ -91,6 +91,9 @@ export default defineSchema({
   pendingOperations: defineTable({
     commitTs: v.commitTs(),
     operations: v.array(vOperation),
+    // A cycle ran out of room on the operation at this index, so the next one
+    // stops before it unless it's the cycle's first operation.
+    stopBefore: v.optional(v.number()),
   }).index("by_commitTs", ["commitTs"]),
   deadLetterOperations: defineTable({
     commitTs: v.int64(),
