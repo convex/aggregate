@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.1
+
+### Patch Changes
+
+- Keep B-tree nodes in memory while the batch worker applies a batch of async
+  writes, and write each changed node once at the end of the batch, so
+  consecutive writes to the same tree stop re-reading and rewriting its root and
+  internal nodes. ([#306](https://github.com/convex/aggregate/issues/306),
+  [#307](https://github.com/convex/aggregate/issues/307))
+
+- Read a tree's node size once per write instead of looking up the tree again at
+  every level of the B-tree, which speeds up inserts and deletes.
+  ([#305](https://github.com/convex/aggregate/issues/305))
+
 ## 0.4.0
 
 ### Minor Changes
