@@ -667,6 +667,28 @@ describe("failures and dead letters", () => {
     });
   });
 
+  test("an operation that grows a node past the document size limit is dead-lettered", async () => {
+    const t = initConvexTest();
+    await t.run(async (ctx) => {
+      await getOrCreateTree(ctx.db, {}, 4, false);
+    });
+    const value = "x".repeat(300_000);
+    for (const key of [1, 2, 3]) {
+      await enqueue(t, { type: "insert", key, value });
+    }
+    const bad = await enqueue(t, { type: "insert", key: 4, value });
+    await drainViaWorker(t);
+    await t.run(async (ctx) => {
+      expect(await ctx.db.query("pendingOperations").first()).toBeNull();
+      const { count } = await aggregateBetweenHandler(ctx, {});
+      expect(count).toEqual(3);
+      const dead = await ctx.db.query("deadLetterOperations").collect();
+      expect(dead).toHaveLength(1);
+      expect(dead[0].commitTs).toEqual(bad);
+      expect(dead[0].operation).toEqual({ type: "insert", key: 4, value });
+    });
+  });
+
   test("only the failing operation is dropped; its neighbours in the entry still apply", async () => {
     const t = initConvexTest();
     await t.run(async (ctx) => {
@@ -906,8 +928,13 @@ describe("transaction limits", () => {
     }
 
     test("hasHeadroomToFinish is false once the reserve is all that's left", () => {
+      const noPendingWrites = {
+        documents: 0,
+        bytesWritten: 0,
+        bytesRead: 0,
+      };
       // A fresh transaction has room for another operation.
-      expect(hasHeadroomToFinish(metricsWith({}))).toBe(true);
+      expect(hasHeadroomToFinish(metricsWith({}), noPendingWrites)).toBe(true);
       // Down to the reserve, so there's only room to wrap up.
       expect(
         hasHeadroomToFinish(
@@ -917,13 +944,39 @@ describe("transaction limits", () => {
               remaining: RESERVE_BYTES,
             },
           }),
+          noPendingWrites,
         ),
       ).toBe(false);
       // One exhausted limit is enough to stop, with the rest wide open.
       expect(
         hasHeadroomToFinish(
           metricsWith({ documentsWritten: { used: 15_994, remaining: 6 } }),
+          noPendingWrites,
         ),
+      ).toBe(false);
+    });
+
+    test("hasHeadroomToFinish counts pending writes flushed at the end of the cycle", () => {
+      const metrics = metricsWith({});
+      const none = { documents: 0, bytesWritten: 0, bytesRead: 0 };
+      expect(hasHeadroomToFinish(metrics, none)).toBe(true);
+      expect(
+        hasHeadroomToFinish(metrics, {
+          ...none,
+          bytesWritten: TRANSACTION_LIMITS.bytesWritten - RESERVE_BYTES,
+        }),
+      ).toBe(false);
+      expect(
+        hasHeadroomToFinish(metrics, {
+          ...none,
+          bytesRead: TRANSACTION_LIMITS.bytesRead - RESERVE_BYTES,
+        }),
+      ).toBe(false);
+      expect(
+        hasHeadroomToFinish(metrics, {
+          ...none,
+          documents: TRANSACTION_LIMITS.documentsWritten - 100,
+        }),
       ).toBe(false);
     });
   });
