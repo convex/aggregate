@@ -1,7 +1,7 @@
 {
   "name": "@convex-dev/aggregate",
   "description": "Convex component to calculate counts and sums of values for efficient aggregation.",
-  "version": "0.4.0",
+  "version": "0.4.1-alpha.0",
   "keywords": [
     "convex",
     "component",
