@@ -4,6 +4,7 @@ import batchWorker from "@convex-dev/batch-worker/convex.config.js";
 
 const component = defineComponent("aggregate", {
   env: {
+    WORKER_BATCH_MAX_OPERATIONS: v.optional(v.string()),
     WORKER_IDLE_COOLDOWN_MS: v.optional(v.string()),
     WORKER_POLL_INTERVAL_MS: v.optional(v.string()),
     WORKER_SCHEDULE_PING: v.optional(
