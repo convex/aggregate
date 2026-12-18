@@ -911,6 +911,11 @@ describe("transaction limits", () => {
       documentsWritten: 16_000,
       functionsScheduled: 1_000,
       scheduledFunctionArgsBytes: 16 * 1024 * 1024,
+      // Aggregate operations do not use file storage.
+      filesWritten: Infinity,
+      fileWriteBytes: Infinity,
+      filesRead: Infinity,
+      fileReadBytes: Infinity,
     } satisfies Record<keyof TransactionMetrics, number>;
 
     // A fresh transaction's metrics with specific limits overridden to whatever

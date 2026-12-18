@@ -57,11 +57,11 @@
     }
   },
   "peerDependencies": {
-    "convex": "^1.43.0"
+    "convex": "^1.49.0"
   },
   "dependencies": {
     "@convex-dev/batch-worker": "0.3.7",
-    "convex-helpers": "0.1.132"
+    "convex-helpers": "0.1.140"
   },
   "devDependencies": {
     "@changesets/changelog-github": "2.0.1",
@@ -88,7 +88,7 @@
     "@vitest/coverage-v8": "4.1.12",
     "@xyflow/react": "13.1.0",
     "chokidar-cli": "3.0.0",
-    "convex": "1.46.0",
+    "convex": "1.49.0",
     "convex-test": "0.0.76",
     "eslint": "10.16.0",
     "eslint-plugin-react-hooks": "7.1.1",
