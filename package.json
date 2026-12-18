@@ -88,7 +88,7 @@
     "@vitest/coverage-v8": "4.1.10",
     "@xyflow/react": "13.0.1",
     "chokidar-cli": "3.0.0",
-    "convex": "1.46.0",
+    "convex": "1.48.0",
     "convex-test": "0.0.64",
     "eslint": "10.16.0",
     "eslint-plugin-react-hooks": "7.1.1",
