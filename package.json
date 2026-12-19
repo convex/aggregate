@@ -79,7 +79,7 @@
     "@mantine/hooks": "9.9.1",
     "@mantine/notifications": "9.9.1",
     "@tabler/icons-react": "3.59.0",
-    "@types/node": "22.20.8",
+    "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@typescript-eslint/eslint-plugin": "8.76.0",
