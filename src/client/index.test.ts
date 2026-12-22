@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { DirectAggregate, TableAggregate } from "./index.js";
+import { register } from "../test.js";
 import {
   components,
   componentSchema,
@@ -1409,4 +1410,40 @@ describe("named aggregates", () => {
       expect(await second.count(ctx)).toBe(1);
     });
   });
+});
+
+describe("test registration helper", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test.each(["aggregate", "queuedAggregate"])(
+    "applies async writes when registered as %s",
+    async (componentName) => {
+      const t = convexTest(schema, modules);
+      const component = register(t, componentName);
+      const aggregate = new DirectAggregate<{ Key: number; Id: string }>(
+        component,
+        { name: "queued" },
+      );
+
+      await t.run(async (ctx) => {
+        await aggregate.insert(
+          ctx,
+          { key: 1, id: "a", sumValue: 5 },
+          { async: true },
+        );
+      });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+      await t.run(async (ctx) => {
+        expect(await aggregate.count(ctx)).toBe(1);
+        expect(await aggregate.sum(ctx)).toBe(5);
+      });
+    },
+  );
 });
