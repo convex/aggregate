@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.2
+
+### Patch Changes
+
+- Register the nested batch worker in the `/test` helper, so async writes work
+  under `convex-test`.
+
 ## 0.4.1
 
 ### Patch Changes
