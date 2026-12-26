@@ -64,7 +64,8 @@ export type Item<K extends Key, ID extends string> = {
 export type { Key, Bound, Bounds };
 
 /**
- * A single write in a batch passed to {@link DirectAggregate.enqueueBatch}.
+ * A single write in a batch passed to {@link DirectAggregate.applyBatch} or
+ * {@link DirectAggregate.enqueueBatch}.
  */
 export type AggregateOperation<
   K extends Key,
@@ -140,6 +141,21 @@ export class Aggregate<
       return;
     }
     await ctx.runMutation(this.component.public.enqueueBatch, {
+      operations: operations.map((operation) => ({
+        ...operation,
+        name: this.name,
+      })),
+    });
+  }
+
+  protected async _applyBatch(
+    ctx: MutationCtx | ActionCtx,
+    operations: QueuedOperation[],
+  ): Promise<void> {
+    if (operations.length === 0) {
+      return;
+    }
+    await ctx.runMutation(this.component.public.applyBatch, {
       operations: operations.map((operation) => ({
         ...operation,
         name: this.name,
@@ -884,6 +900,27 @@ export class DirectAggregate<
   }
 
   /**
+   * Apply a batch of writes in the current transaction.
+   *
+   * Equivalent to calling the individual write methods, except that the whole
+   * batch is sent to the component in a single call.
+   * The operations are applied in the order they are given.
+   */
+  async applyBatch(
+    ctx: MutationCtx | ActionCtx,
+    operations: AggregateOperation<
+      T["Key"],
+      T["Id"],
+      DirectAggregateNamespace<T>
+    >[],
+  ): Promise<void> {
+    await this._applyBatch(
+      ctx,
+      operations.map(aggregateOperationToQueuedOperation),
+    );
+  }
+
+  /**
    * Enqueue a batch of writes, to be applied asynchronously by the batch
    * worker.
    *
@@ -1072,7 +1109,8 @@ type TableAggregateTrigger<Ctx, T extends AnyTableAggregateType> = Trigger<
 >;
 
 /**
- * A single write in a batch passed to {@link TableAggregate.enqueueBatch}.
+ * A single write in a batch passed to {@link TableAggregate.applyBatch} or
+ * {@link TableAggregate.enqueueBatch}.
  */
 export type TableAggregateOperation<T extends AnyTableAggregateType> =
   | { type: "insert"; doc: TableAggregateDocument<T> }
@@ -1130,6 +1168,23 @@ export class TableAggregate<T extends AnyTableAggregateType> extends Aggregate<
   ) {
     super(component, { name: options.name });
     this.options = options;
+  }
+
+  /**
+   * Apply a batch of writes in the current transaction.
+   *
+   * Equivalent to calling the individual write methods, except that the whole
+   * batch is sent to the component in a single call.
+   * The operations are applied in the order they are given.
+   */
+  async applyBatch(
+    ctx: MutationCtx | ActionCtx,
+    operations: TableAggregateOperation<T>[],
+  ): Promise<void> {
+    await this._applyBatch(
+      ctx,
+      operations.map((operation) => this.toQueuedOperation(operation)),
+    );
   }
 
   /**
