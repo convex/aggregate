@@ -572,7 +572,7 @@ The operations are applied in the order they are given, in the same transaction,
 and each one takes the same arguments as the corresponding write method.
 
 ```ts
-await aggregate.applyBatch(ctx, [
+await directAggregate.applyBatch(ctx, [
   { type: "insert", key: 1, id: "a", sumValue: 10 },
   { type: "deleteIfExists", key: 2, id: "b" },
 ]);
