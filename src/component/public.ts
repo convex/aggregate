@@ -11,7 +11,8 @@ import {
   replaceHandler,
   replaceOrInsertHandler,
 } from "./btree.js";
-import { enqueueOperations } from "./worker.js";
+import { applyOperation, enqueueOperations } from "./worker.js";
+import { NodeCachingDatabaseWriter } from "./nodeCache.js";
 import { internal } from "./_generated/api.js";
 import { vOperation } from "./schema.js";
 
@@ -131,6 +132,21 @@ export const replaceOrInsert = mutation({
   handler: async (ctx, args) => {
     await assertNoPendingOperations(ctx);
     await replaceOrInsertHandler(ctx, args);
+  },
+});
+
+export const applyBatch = mutation({
+  args: {
+    operations: v.array(vOperation),
+  },
+  returns: v.null(),
+  handler: async (ctx, { operations }) => {
+    await assertNoPendingOperations(ctx);
+    const db = new NodeCachingDatabaseWriter(ctx.db);
+    for (const operation of operations) {
+      await applyOperation({ db }, operation);
+    }
+    await db.flushPendingWrites();
   },
 });
 
