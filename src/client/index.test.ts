@@ -1412,6 +1412,50 @@ describe("named aggregates", () => {
   });
 });
 
+describe("applyBatch", () => {
+  test("DirectAggregate reads its batch in the same transaction", async () => {
+    const t = setupTest();
+    const aggregate = new DirectAggregate<{ Key: number; Id: string }>(
+      components.aggregate,
+      { name: "direct" },
+    );
+    await t.run(async (ctx) => {
+      await aggregate.applyBatch(ctx, [
+        { type: "insert", key: 1, id: "a", sumValue: 10 },
+        { type: "insert", key: 2, id: "b", sumValue: 20 },
+        {
+          type: "replace",
+          currentItem: { key: 1, id: "a" },
+          newItem: { key: 3, sumValue: 30 },
+        },
+      ]);
+      expect(await aggregate.count(ctx)).toBe(2);
+      expect(await aggregate.sum(ctx)).toBe(50);
+      expect(await aggregate.max(ctx)).toEqual({
+        key: 3,
+        id: "a",
+        sumValue: 30,
+      });
+    });
+  });
+
+  test("TableAggregate reads its batch in the same transaction", async () => {
+    const t = setupTest();
+    const { aggregate } = createAggregates();
+    await t.run(async (ctx) => {
+      const first = await testItem(ctx, { name: "first", value: 1 });
+      const second = await testItem(ctx, { name: "second", value: 2 });
+      await aggregate.applyBatch(ctx, [
+        { type: "insert", doc: first },
+        { type: "insert", doc: second },
+        { type: "replace", oldDoc: first, newDoc: { ...first, value: 5 } },
+      ]);
+      expect(await aggregate.count(ctx)).toBe(2);
+      expect(await aggregate.sum(ctx)).toBe(7);
+    });
+  });
+});
+
 describe("test registration helper", () => {
   beforeEach(() => {
     vi.useFakeTimers();

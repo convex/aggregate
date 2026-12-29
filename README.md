@@ -567,6 +567,17 @@ The batch functions accept arrays of query parameters and return arrays of
 results in the same order, making them drop-in replacements for multiple
 individual calls while providing better performance characteristics.
 
+To apply several writes with a single call into the component, use `applyBatch`.
+The operations are applied in the order they are given, in the same transaction,
+and each one takes the same arguments as the corresponding write method.
+
+```ts
+await directAggregate.applyBatch(ctx, [
+  { type: "insert", key: 1, id: "a", sumValue: 10 },
+  { type: "deleteIfExists", key: 2, id: "b" },
+]);
+```
+
 ## Reactivity and Atomicity
 
 Like all Convex queries, aggregates are
