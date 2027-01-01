@@ -32,6 +32,7 @@ import {
 } from "./btree.js";
 import {
   BATCH_MAX_OPERATIONS,
+  parseBatchMaxOperations,
   parseDuration,
   MAX_BYTES_PER_ENTRY,
   enqueueOperations,
@@ -333,6 +334,10 @@ describe("enqueue", () => {
 });
 
 describe("getBatch", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   test("the cursor is inclusive, so rows at that commitTs are still picked up", async () => {
     // A cycle that drains one of a transaction's rows and stops moves the
     // cursor onto the commitTs those rows share. Reading strictly past it would
@@ -373,6 +378,65 @@ describe("getBatch", () => {
       BATCH_MAX_OPERATIONS,
     );
     expect(batch.batch.entries.map((c) => c.commitTs)).not.toContain(last);
+  });
+
+  test("WORKER_BATCH_MAX_OPERATIONS falls back to the default unless it is a positive integer", () => {
+    expect(parseBatchMaxOperations("100")).toBe(100);
+    expect(parseBatchMaxOperations("1")).toBe(1);
+    for (const value of [
+      undefined,
+      "",
+      "abc",
+      "0",
+      "-5",
+      "1.5",
+      "12abc",
+      " 12",
+      "1e3",
+      "0x10",
+      "012",
+    ]) {
+      expect(parseBatchMaxOperations(value)).toBe(BATCH_MAX_OPERATIONS);
+    }
+  });
+
+  test("WORKER_BATCH_MAX_OPERATIONS caps a batch on whole entries", async () => {
+    const t = initConvexTest();
+    await enqueueRows(t, inserts(0, 40), inserts(40, 40), inserts(80, 40));
+    vi.stubEnv("WORKER_BATCH_MAX_OPERATIONS", "100");
+
+    const batch = await t.query(internal.worker.getBatch, {
+      name: OPS_WORKER_NAME,
+    });
+    expect(batch.kind).toEqual("work");
+    if (batch.kind !== "work") return;
+    expect(batch.batch.entries.map((e) => e.operations)).toEqual([
+      inserts(0, 40),
+      inserts(40, 40),
+    ]);
+  });
+
+  test("a batch takes its first entry even when it exceeds WORKER_BATCH_MAX_OPERATIONS", async () => {
+    const t = initConvexTest();
+    await enqueueRows(
+      t,
+      inserts(0, MAX_OPERATIONS_PER_ENTRY),
+      inserts(1000, 3),
+    );
+    vi.stubEnv("WORKER_BATCH_MAX_OPERATIONS", "1");
+
+    const batch = await t.query(internal.worker.getBatch, {
+      name: OPS_WORKER_NAME,
+    });
+    expect(batch.kind).toEqual("work");
+    if (batch.kind !== "work") return;
+    expect(batch.batch.entries.map((e) => e.operations)).toEqual([
+      inserts(0, MAX_OPERATIONS_PER_ENTRY),
+    ]);
+
+    const { cycles } = await drainManually(t);
+    expect(cycles).toBe(2);
+    expect(await pendingOperationTimestamps(t)).toEqual([]);
   });
 
   test("each entry keeps its own operations, in queue order", async () => {
